@@ -462,16 +462,11 @@ export default function Starfield() {
       const targetSpd = NORMAL_SPD + (WARP_SPD - NORMAL_SPD) * warpRatio;
       speed += (targetSpd - speed) * 0.055 * dt;
 
-      // Stars advance in look direction
-      const [fx, fy, fz] = fwd;
+      // Stars always advance along the +Z axis toward the camera.
+      // Look-around is handled by rotating the projection, not by moving stars.
       for (const s of pool) {
-        s.x -= fx * speed * dt;
-        s.y -= fy * speed * dt;
-        s.z -= fz * speed * dt;
-        // Recycle if passed camera (z relative to camera now complex,
-        // just check distance from origin)
-        const dist2 = s.x*s.x + s.y*s.y + s.z*s.z;
-        if (dist2 < 30*30) spawnStar(s, false);
+        s.z -= speed * dt;
+        if (s.z <= 1) spawnStar(s, false);
       }
 
       // Camera rotation matrices
