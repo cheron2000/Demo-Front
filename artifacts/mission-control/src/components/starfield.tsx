@@ -1,641 +1,470 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 
-// ── Quaternion helpers (gimbal-lock-free orientation) ──────────────────────
-interface Quat { x: number; y: number; z: number; w: number }
-
-function qNorm(q: Quat): Quat {
+// ─── Quaternion math (gimbal-lock-free orientation) ───────────────────────
+interface Q { x: number; y: number; z: number; w: number }
+const qId = (): Q => ({ x: 0, y: 0, z: 0, w: 1 });
+const qNorm = (q: Q): Q => {
   const l = Math.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w) || 1;
   return { x: q.x/l, y: q.y/l, z: q.z/l, w: q.w/l };
-}
-function qMul(a: Quat, b: Quat): Quat {
-  return {
-    x:  a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y,
-    y:  a.w*b.y - a.x*b.z + a.y*b.w + a.z*b.x,
-    z:  a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w,
-    w:  a.w*b.w - a.x*b.x - a.y*b.y - a.z*b.z,
-  };
-}
-function qAxisAngle(ax: number, ay: number, az: number, angle: number): Quat {
+};
+const qMul = (a: Q, b: Q): Q => ({
+  x:  a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y,
+  y:  a.w*b.y - a.x*b.z + a.y*b.w + a.z*b.x,
+  z:  a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w,
+  w:  a.w*b.w - a.x*b.x - a.y*b.y - a.z*b.z,
+});
+const qAA = (ax: number, ay: number, az: number, angle: number): Q => {
   const s = Math.sin(angle / 2);
   return { x: ax*s, y: ay*s, z: az*s, w: Math.cos(angle / 2) };
-}
-function qSlerp(a: Quat, b: Quat, t: number): Quat {
-  let dot = a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w;
-  if (dot < 0) { b = { x:-b.x, y:-b.y, z:-b.z, w:-b.w }; dot = -dot; }
-  if (dot > 0.9995) {
-    return qNorm({ x: a.x+(b.x-a.x)*t, y: a.y+(b.y-a.y)*t,
-                   z: a.z+(b.z-a.z)*t, w: a.w+(b.w-a.w)*t });
-  }
-  const theta0 = Math.acos(dot);
-  const theta  = theta0 * t;
-  const s0 = Math.cos(theta) - dot * Math.sin(theta) / Math.sin(theta0);
-  const s1 = Math.sin(theta) / Math.sin(theta0);
-  return { x: s0*a.x+s1*b.x, y: s0*a.y+s1*b.y,
-           z: s0*a.z+s1*b.z, w: s0*a.w+s1*b.w };
-}
-// Rotate a 3-vector by a quaternion
-function qRotate(q: Quat, v: [number,number,number]): [number,number,number] {
-  const { x, y, z, w } = q;
-  const [vx, vy, vz] = v;
-  // t = 2 * cross(q.xyz, v)
-  const tx = 2*(y*vz - z*vy);
-  const ty = 2*(z*vx - x*vz);
-  const tz = 2*(x*vy - y*vx);
-  return [
-    vx + w*tx + y*tz - z*ty,
-    vy + w*ty + z*tx - x*tz,
-    vz + w*tz + x*ty - y*tx,
-  ];
-}
-// Extract forward (−Z) direction from quaternion
-function qForward(q: Quat): [number,number,number] {
-  return qRotate(q, [0, 0, -1]);
-}
-// Build yaw/pitch from a forward vector (for projection)
-function vecToYawPitch(v: [number,number,number]): [number, number] {
-  const [vx, vy, vz] = v;
-  const yaw   = Math.atan2(vx, vz);
-  const pitch = Math.atan2(-vy, Math.sqrt(vx*vx + vz*vz));
-  return [yaw, pitch];
-}
-// Build quaternion from device orientation (ZXY extrinsic)
-function quatFromDeviceOrientation(alpha: number, beta: number, gamma: number): Quat {
-  const DEG = Math.PI / 180;
-  const a = alpha * DEG;
-  const b = beta  * DEG;
-  const g = gamma * DEG;
-  const qZ = qAxisAngle(0, 0, 1, a);  // alpha: compass / azimuth
-  const qX = qAxisAngle(1, 0, 0, b);  // beta: tilt front/back
-  const qY = qAxisAngle(0, 1, 0, g);  // gamma: tilt left/right
-  return qNorm(qMul(qZ, qMul(qX, qY)));
-}
+};
+const qSlerp = (a: Q, b: Q, t: number): Q => {
+  let bx=b.x, by=b.y, bz=b.z, bw=b.w;
+  let dot = a.x*bx + a.y*by + a.z*bz + a.w*bw;
+  if (dot < 0) { bx=-bx; by=-by; bz=-bz; bw=-bw; dot=-dot; }
+  if (dot > 0.9995) return qNorm({ x:a.x+(bx-a.x)*t, y:a.y+(by-a.y)*t, z:a.z+(bz-a.z)*t, w:a.w+(bw-a.w)*t });
+  const th0=Math.acos(dot), th=th0*t, s0=Math.cos(th)-dot*Math.sin(th)/Math.sin(th0), s1=Math.sin(th)/Math.sin(th0);
+  return { x:s0*a.x+s1*bx, y:s0*a.y+s1*by, z:s0*a.z+s1*bz, w:s0*a.w+s1*bw };
+};
+const qRotV = (q: Q, v: [number,number,number]): [number,number,number] => {
+  const {x,y,z,w}=q, [vx,vy,vz]=v;
+  const tx=2*(y*vz-z*vy), ty=2*(z*vx-x*vz), tz=2*(x*vy-y*vx);
+  return [vx+w*tx+y*tz-z*ty, vy+w*ty+z*tx-x*tz, vz+w*tz+x*ty-y*tx];
+};
+// Yaw/pitch from forward vector
+const fwdToYP = (f: [number,number,number]): [number,number] => {
+  const [fx,,fz] = f;
+  return [Math.atan2(fx, fz), Math.atan2(-f[1], Math.sqrt(fx*fx+fz*fz))];
+};
+// Device orientation → quaternion (ZXY)
+const qFromDO = (a: number, b: number, g: number): Q => {
+  const D = Math.PI/180;
+  return qNorm(qMul(qAA(0,0,1,a*D), qMul(qAA(1,0,0,b*D), qAA(0,1,0,g*D))));
+};
 
-// ── Star pool ──────────────────────────────────────────────────────────────
+// ─── Star pool ────────────────────────────────────────────────────────────
 interface Star {
   x: number; y: number; z: number;
-  px: number; py: number;
-  firstFrame: boolean;
-  baseSize: number;
-  bright: number;
+  px: number; py: number; first: boolean;
+  size: number; bright: number;
   twOff: number; twSpd: number;
   r: number; g: number; b: number;
 }
+const PAL = [[220,235,255],[255,250,230],[180,215,255],[255,255,255],[210,240,255]];
+const N        = 3000;     // total stars
+const Z_FAR    = 1600;     // max spawn depth
+const Z_NEAR   = 40;       // min spawn depth
+const FOCAL    = 400;      // perspective focal length
+const SPD_NORM = 2.0;      // normal flight speed
+const SPD_WARP = 140;      // warp speed
 
-const PALETTE = [
-  [220,235,255],[255,250,230],[180,215,255],[255,255,255],[210,240,255],
-];
-const STAR_COUNT  = 2400;
-const SPAWN_Z_MAX = 1800;
-const SPAWN_Z_MIN = 60;
-const FOCAL_BASE  = 380;
-const NORMAL_SPD  = 2.2;
-const WARP_SPD    = 160;
-const IPD_PX      = 28;  // interpupillary distance in screen-px for stereo
+type VRMode = 'off' | 'drag' | 'gyro' | 'webxr';
 
-// ── VR Mode type ───────────────────────────────────────────────────────────
-type VRMode = 'off' | 'stereo-drag' | 'stereo-gyro' | 'webxr';
-
-// ─────────────────────────────────────────────────────────────────────────
 export default function Starfield() {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [vrMode, setVRMode]     = useState<VRMode>('off');
-  const [vrLabel, setVRLabel]   = useState('ENTER VR');
-  const [gyroAvail, setGyroAvail] = useState(false);
-  const [xrAvail,   setXRAvail]   = useState(false);
+  const cvs  = useRef<HTMLCanvasElement>(null);
+  const [vrMode,  setVRMode]  = useState<VRMode>('off');
+  const [vrLabel, setVRLabel] = useState('ENTER VR');
+  const [hasGyro, setHasGyro] = useState(false);
+  const [hasXR,   setHasXR]   = useState(false);
   const vrRef = useRef<VRMode>('off');
 
-  // Detect capabilities on mount
+  // Detect capabilities
   useEffect(() => {
-    if ('DeviceOrientationEvent' in window) setGyroAvail(true);
-    if (navigator.xr) {
-      navigator.xr.isSessionSupported('immersive-vr')
-        .then(ok => setXRAvail(ok))
-        .catch(() => {});
-    }
+    setHasGyro('DeviceOrientationEvent' in window);
+    navigator.xr?.isSessionSupported('immersive-vr').then(ok => setHasXR(ok)).catch(()=>{});
   }, []);
 
-  // ── Enter VR handler ───────────────────────────────────────────────────
+  // Keep ref in sync
+  useEffect(() => { vrRef.current = vrMode; }, [vrMode]);
+
+  const exitVR = useCallback(() => {
+    vrRef.current = 'off'; setVRMode('off'); setVRLabel('ENTER VR');
+  }, []);
+
   const enterVR = useCallback(async () => {
-    if (vrRef.current !== 'off') {
-      // Exit VR
-      vrRef.current = 'off';
-      setVRMode('off');
-      setVRLabel('ENTER VR');
-      return;
-    }
-
-    // 1. Try WebXR
-    if (xrAvail && navigator.xr) {
+    if (vrRef.current !== 'off') { exitVR(); return; }
+    // 1. WebXR
+    if (hasXR && navigator.xr) {
       try {
-        const session = await navigator.xr.requestSession('immersive-vr',
-          { requiredFeatures: ['local'] });
-        vrRef.current = 'webxr';
-        setVRMode('webxr');
-        setVRLabel('EXIT VR');
-        session.addEventListener('end', () => {
-          vrRef.current = 'off';
-          setVRMode('off');
-          setVRLabel('ENTER VR');
-        });
+        const s = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local'] });
+        vrRef.current='webxr'; setVRMode('webxr'); setVRLabel('EXIT VR');
+        s.addEventListener('end', exitVR);
         return;
-      } catch {}
+      } catch { /* fall through */ }
     }
-
-    // 2. Try device gyroscope (mobile)
-    if (gyroAvail) {
-      // iOS 13+ requires permission
+    // 2. Gyro
+    if (hasGyro) {
       if (typeof (DeviceOrientationEvent as any).requestPermission === 'function') {
-        try {
-          const perm = await (DeviceOrientationEvent as any).requestPermission();
-          if (perm !== 'granted') { fallbackStereo(); return; }
-        } catch { fallbackStereo(); return; }
+        try { if (await (DeviceOrientationEvent as any).requestPermission() !== 'granted') { goFallback(); return; } }
+        catch { goFallback(); return; }
       }
-      vrRef.current = 'stereo-gyro';
-      setVRMode('stereo-gyro');
-      setVRLabel('EXIT VR');
-      return;
+      vrRef.current='gyro'; setVRMode('gyro'); setVRLabel('EXIT VR'); return;
     }
+    goFallback();
+  }, [hasXR, hasGyro, exitVR]);
 
-    // 3. Fallback: stereo drag
-    fallbackStereo();
-  }, [xrAvail, gyroAvail]);
+  function goFallback() { vrRef.current='drag'; setVRMode('drag'); setVRLabel('EXIT VR'); }
 
-  function fallbackStereo() {
-    vrRef.current = 'stereo-drag';
-    setVRMode('stereo-drag');
-    setVRLabel('EXIT VR');
-  }
-
-  // ── Canvas engine ──────────────────────────────────────────────────────
+  // ── Canvas engine ─────────────────────────────────────────────────────
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const canvas = cvs.current; if (!canvas) return;
+    const ctx = canvas.getContext('2d'); if (!ctx) return;
 
-    let W = 0, H = 0, cx = 0, cy = 0;
-    let raf = 0, lastTime = 0;
+    let W=0, H=0, cx=0, cy=0, raf=0, lastT=0;
 
-    // Camera state (quaternion)
-    let camQ: Quat      = { x:0, y:0, z:0, w:1 };
-    let targetQ: Quat   = { x:0, y:0, z:0, w:1 };
-    let calibQ: Quat    = { x:0, y:0, z:0, w:1 };   // inverse calib for gyro
-    let gyroReady       = false;
-
-    // Derived yaw/pitch for projection
+    // Camera quaternion state
+    let camQ: Q = qId(), tgtQ: Q = qId(), calibQ: Q = qId();
+    let gyroReady = false;
     let camYaw = 0, camPitch = 0;
 
-    // Speed / warp
-    let speed      = NORMAL_SPD;
-    let warpRatio  = 0;
-    let warping    = false;
+    // Flight
+    let speed = SPD_NORM, warpRatio = 0, warping = false;
 
-    // Drag state
-    const drag = { active: false, x: 0, y: 0, velX: 0, velY: 0 };
+    // Drag
+    const drag = { on: false, x: 0, y: 0, vx: 0, vy: 0 };
 
-    // Idle sway
-    let swayT = 0;
+    // Mouse (for gentle non-VR parallax)
+    let mX = 0, mY = 0, swayT = 0;
 
-    // Mouse position (for subtle non-VR parallax)
-    let mouseX = cx, mouseY = cy;
-
-    // ── Star pool ────────────────────────────────────────────────────────
+    // ── Stars ─────────────────────────────────────────────────────────────
     const pool: Star[] = [];
-    function spawnStar(s: Star, anywhere = false) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi   = Math.acos(2 * Math.random() - 1);
-      const r     = SPAWN_Z_MAX * (0.5 + Math.random() * 0.5);
-      s.x = r * Math.sin(phi) * Math.cos(theta);
-      s.y = r * Math.sin(phi) * Math.sin(theta);
-      s.z = anywhere
-        ? SPAWN_Z_MIN + Math.random() * SPAWN_Z_MAX
-        : SPAWN_Z_MAX * (0.5 + Math.random() * 0.5);
-      s.firstFrame = true;
-      s.px = cx; s.py = cy;
-      s.baseSize = 0.3 + Math.random() * 1.4;
-      s.bright   = 0.3 + Math.random() * 0.7;
-      s.twOff    = Math.random() * Math.PI * 2;
-      s.twSpd    = 0.6 + Math.random() * 2.0;
-      const pal  = PALETTE[Math.floor(Math.random() * PALETTE.length)];
-      s.r = pal[0]; s.g = pal[1]; s.b = pal[2];
-    }
-    for (let i = 0; i < STAR_COUNT; i++) {
-      const s = {} as Star;
-      spawnStar(s, true);
-      pool.push(s);
+
+    function spawn(s: Star, init = false) {
+      // Depth: random across full range on init, far half otherwise
+      s.z = init
+        ? Z_NEAR + Math.random() * Z_FAR
+        : Z_FAR  * (0.4 + Math.random() * 0.6);
+
+      // Angular position: uniform in ±68° H and ±52° V
+      // tan(68°)≈2.5, tan(52°)≈1.28  → good screen coverage + rotation headroom
+      const maxH = 2.5, maxV = 1.28;
+      s.x = (Math.random() * 2 - 1) * maxH * s.z;
+      s.y = (Math.random() * 2 - 1) * maxV * s.z;
+
+      s.first  = true;
+      s.px     = 0; s.py = 0;
+      s.size   = 0.5 + Math.random() * 1.6;
+      s.bright = 0.4 + Math.random() * 0.6;
+      s.twOff  = Math.random() * Math.PI * 2;
+      s.twSpd  = 0.5 + Math.random() * 2.0;
+      const p  = PAL[Math.floor(Math.random() * PAL.length)];
+      s.r=p[0]; s.g=p[1]; s.b=p[2];
     }
 
-    // ── Resize ───────────────────────────────────────────────────────────
+    for (let i=0;i<N;i++){ const s={} as Star; spawn(s,true); pool.push(s); }
+
+    // ── Resize ────────────────────────────────────────────────────────────
     function resize() {
-      W = canvas.width  = window.innerWidth;
-      H = canvas.height = window.innerHeight;
-      cx = W / 2; cy = H / 2;
+      W=canvas.width=window.innerWidth; H=canvas.height=window.innerHeight;
+      cx=W/2; cy=H/2; mX=cx; mY=cy;
     }
     resize();
     window.addEventListener('resize', resize);
 
-    // ── Input ────────────────────────────────────────────────────────────
-    // Mouse / touch drag
-    function onMouseMove(e: MouseEvent) {
-      mouseX = e.clientX; mouseY = e.clientY;
-      if (drag.active) {
-        const dx = e.clientX - drag.x;
-        const dy = e.clientY - drag.y;
-        drag.velX = dx * 0.006;
-        drag.velY = dy * 0.006;
-        drag.x = e.clientX; drag.y = e.clientY;
-        // Rotate targetQ by dx/dy
-        const qY = qAxisAngle(0, 1, 0,  drag.velX);
-        const qX = qAxisAngle(1, 0, 0, -drag.velY);
-        targetQ = qNorm(qMul(qMul(qY, qX), targetQ));
+    // ── Input handlers ────────────────────────────────────────────────────
+    function onMM(e: MouseEvent) {
+      mX=e.clientX; mY=e.clientY;
+      if (drag.on) {
+        const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+        drag.vx=dx*0.005; drag.vy=dy*0.005;
+        drag.x=e.clientX; drag.y=e.clientY;
+        tgtQ=qNorm(qMul(qMul(qAA(0,1,0,-drag.vx), qAA(1,0,0,drag.vy)), tgtQ));
       }
     }
-    function onMouseDown(e: MouseEvent) {
-      drag.active = true; drag.x = e.clientX; drag.y = e.clientY;
-      drag.velX = 0; drag.velY = 0;
-      warping = true;
+    function onMD(e: MouseEvent) { drag.on=true; drag.x=e.clientX; drag.y=e.clientY; drag.vx=0; drag.vy=0; warping=true; }
+    function onMU() { drag.on=false; warping=false; }
+
+    function onTS(e: TouchEvent) {
+      drag.on=true; drag.x=e.touches[0].clientX; drag.y=e.touches[0].clientY;
+      drag.vx=0; drag.vy=0; warping=true;
     }
-    function onMouseUp() { drag.active = false; warping = false; }
-    function onTouchStart(e: TouchEvent) {
-      drag.active = true;
-      drag.x = e.touches[0].clientX; drag.y = e.touches[0].clientY;
-      drag.velX = 0; drag.velY = 0; warping = true;
+    function onTM(e: TouchEvent) {
+      if (!drag.on) return;
+      const dx=e.touches[0].clientX-drag.x, dy=e.touches[0].clientY-drag.y;
+      drag.vx=dx*0.005; drag.vy=dy*0.005;
+      drag.x=e.touches[0].clientX; drag.y=e.touches[0].clientY;
+      tgtQ=qNorm(qMul(qMul(qAA(0,1,0,-drag.vx), qAA(1,0,0,drag.vy)), tgtQ));
     }
-    function onTouchMove(e: TouchEvent) {
-      if (!drag.active) return;
-      const dx = e.touches[0].clientX - drag.x;
-      const dy = e.touches[0].clientY - drag.y;
-      drag.velX = dx * 0.006;
-      drag.velY = dy * 0.006;
-      drag.x = e.touches[0].clientX; drag.y = e.touches[0].clientY;
-      const qY = qAxisAngle(0, 1, 0,  drag.velX);
-      const qX = qAxisAngle(1, 0, 0, -drag.velY);
-      targetQ = qNorm(qMul(qMul(qY, qX), targetQ));
-    }
-    function onTouchEnd() { drag.active = false; warping = false; }
+    function onTE() { drag.on=false; warping=false; }
 
-    // Device orientation → gyro quaternion
-    function onDeviceOrientation(e: DeviceOrientationEvent) {
-      if (e.alpha === null || e.beta === null || e.gamma === null) return;
-
-      // Screen orientation correction (portrait=0, landscape=-90 or +90)
-      const screenAngle = (window.screen.orientation?.angle ?? 0);
-      let a = e.alpha, b = e.beta, g = e.gamma;
-      // Rotate gamma/beta based on screen orientation
-      if (screenAngle === 90) {
-        const tmp = g; g = -b; b = tmp;
-      } else if (screenAngle === -90 || screenAngle === 270) {
-        const tmp = g; g = b; b = -tmp;
-      }
-
-      const rawQ = quatFromDeviceOrientation(a, b, g);
-
-      if (!gyroReady) {
-        // Calibrate: store inverse of initial orientation so forward = current phone direction
-        calibQ = qNorm({ x: -rawQ.x, y: -rawQ.y, z: -rawQ.z, w: rawQ.w });
-        gyroReady = true;
-      }
-
-      // Apply calibration: calibrated = calib^-1 * raw
-      targetQ = qNorm(qMul(calibQ, rawQ));
+    function onDO(e: DeviceOrientationEvent) {
+      if (e.alpha==null || e.beta==null || e.gamma==null) return;
+      let a=e.alpha, b=e.beta, g=e.gamma;
+      const sa = window.screen.orientation?.angle ?? 0;
+      if (sa===90)  { const t=g; g=-b; b=t; }
+      else if (sa===270||sa===-90) { const t=g; g=b; b=-t; }
+      const raw = qFromDO(a, b, g);
+      if (!gyroReady) { calibQ=qNorm({x:-raw.x,y:-raw.y,z:-raw.z,w:raw.w}); gyroReady=true; }
+      tgtQ = qNorm(qMul(calibQ, raw));
     }
 
-    window.addEventListener('mousemove',  onMouseMove);
-    window.addEventListener('mousedown',  onMouseDown);
-    window.addEventListener('mouseup',    onMouseUp);
-    window.addEventListener('touchstart', onTouchStart, { passive: true });
-    window.addEventListener('touchmove',  onTouchMove,  { passive: true });
-    window.addEventListener('touchend',   onTouchEnd);
-    window.addEventListener('deviceorientation', onDeviceOrientation);
+    function onRecalib() { gyroReady=false; }
 
-    // ── Render a single viewport ──────────────────────────────────────────
-    function renderViewport(
+    window.addEventListener('mousemove',        onMM);
+    window.addEventListener('mousedown',        onMD);
+    window.addEventListener('mouseup',          onMU);
+    window.addEventListener('touchstart',       onTS, { passive:true });
+    window.addEventListener('touchmove',        onTM, { passive:true });
+    window.addEventListener('touchend',         onTE);
+    window.addEventListener('deviceorientation', onDO);
+    window.addEventListener('vr-recalibrate',   onRecalib);
+
+    // ── Draw one star pass into a viewport rect ───────────────────────────
+    function drawPass(
       sinY: number, cosY: number, sinP: number, cosP: number,
-      fov: number, ox: number, oy: number,  // origin in canvas
-      vW: number, vH: number,               // viewport size
-      eyeOffsetX: number,                   // IPD offset (+/- for L/R eye)
-      shkX: number, shkY: number,
-      now: number, dt: number,
-      isRight: boolean,
+      fov: number, ox: number, oy: number, vW: number, vH: number,
+      eyeX: number, shkX: number, shkY: number,
+      t: number, isSecondEye: boolean,
     ) {
-      if (vW <= 0 || vH <= 0) return;
       ctx.save();
-      ctx.beginPath();
       ctx.rect(ox, oy, vW, vH);
       ctx.clip();
-
-      const vcx = ox + vW / 2;
-      const vcy = oy + vH / 2;
-      const t   = now * 0.001;
+      const vcx=ox+vW/2, vcy=oy+vH/2;
 
       for (const s of pool) {
-        let rx = s.x, ry = s.y, rz = s.z;
+        // ── Rotate star into camera space ──────────────────────────────
+        // Yaw (around Y):  x' = x·cosY - z·sinY,  z' = x·sinY + z·cosY
+        const rx0=s.x, rz0=s.z;
+        const rx1 = rx0*cosY - rz0*sinY;
+        const rz1 = rx0*sinY + rz0*cosY;
+        // Pitch (around X): y' = y·cosP - z'·sinP, z'' = y·sinP + z'·cosP
+        const ry0=s.y;
+        const ry1 = ry0*cosP - rz1*sinP;
+        const rz2 = ry0*sinP + rz1*cosP;
 
-        // Camera rotation (yaw then pitch)
-        const x1 =  rx * cosY + rz * sinY;
-        const z1 = -rx * sinY + rz * cosY;
-        rx = x1; rz = z1;
-        const y2 =  ry * cosP - rz * sinP;
-        const z2 =  ry * sinP + rz * cosP;
-        ry = y2; rz = z2;
+        if (rz2 <= 1) continue;           // behind camera
 
-        if (rz <= 1) continue;
+        const sc  = fov / rz2;
+        const sx  = vcx + (rx1 + eyeX) * sc + shkX;
+        const sy  = vcy +  ry1          * sc + shkY;
 
-        const scale  = fov / rz;
-        // Eye offset shifts the view horizontally for stereo parallax
-        const sx  = vcx + (rx + eyeOffsetX) * scale + shkX;
-        const sy  = vcy + ry * scale + shkY;
-
-        const margin = 80;
-        if (sx < ox - margin || sx > ox + vW + margin ||
-            sy < oy - margin || sy > oy + vH + margin) {
-          if (!s.firstFrame && !isRight) { s.px = sx; s.py = sy; }
+        const mg=60;
+        if (sx<ox-mg||sx>ox+vW+mg||sy<oy-mg||sy>oy+vH+mg) {
+          if (!s.first && !isSecondEye) { s.px=sx; s.py=sy; }
           continue;
         }
 
-        const depth  = 1 - rz / SPAWN_Z_MAX;
-        const starR  = Math.max(0.25, s.baseSize * scale * 0.9);
-        const twink  = 0.88 + 0.12 * Math.sin(t * s.twSpd + s.twOff);
-        const alpha  = Math.min(1, s.bright * twink * (0.25 + depth * 0.75) * (1 + warpRatio * 0.3));
+        const depth  = 1 - rz2/Z_FAR;
+        const starR  = Math.min(Math.max(0.3, s.size * sc * 0.9), 3.5);   // cap at 3.5px
+        const twink  = 0.87 + 0.13*Math.sin(t*s.twSpd+s.twOff);
+        const alpha  = Math.min(1, s.bright * twink * (0.2 + depth*0.8));
 
-        // Trails
-        if (!s.firstFrame && warpRatio > 0.08 && !isRight) {
-          const tdx = sx - s.px, tdy = sy - s.py;
-          const dist = Math.sqrt(tdx*tdx + tdy*tdy);
-          if (dist > 1.5) {
-            const tA = Math.min(0.9, alpha * warpRatio * 0.7 * Math.min(1, dist / 12));
+        // Trail during warp
+        if (!s.first && !isSecondEye && warpRatio > 0.08) {
+          const dx=sx-s.px, dy=sy-s.py, dl=Math.sqrt(dx*dx+dy*dy);
+          if (dl > 2) {
+            const ta = Math.min(0.85, alpha*warpRatio*0.7*Math.min(1,dl/10));
             ctx.save();
-            ctx.strokeStyle = `rgba(${s.r},${s.g},${s.b},${tA})`;
-            ctx.lineWidth = Math.max(0.4, starR * 0.7);
-            ctx.lineCap = 'round';
-            ctx.beginPath(); ctx.moveTo(s.px, s.py); ctx.lineTo(sx, sy);
+            ctx.strokeStyle=`rgba(${s.r},${s.g},${s.b},${ta})`;
+            ctx.lineWidth=Math.max(0.4,starR*0.65);
+            ctx.lineCap='round';
+            ctx.beginPath(); ctx.moveTo(s.px,s.py); ctx.lineTo(sx,sy);
             ctx.stroke(); ctx.restore();
           }
         }
 
-        // Core
+        // Star core
         ctx.beginPath();
-        ctx.arc(sx, sy, starR, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${s.r},${s.g},${s.b},${alpha})`;
+        ctx.arc(sx,sy,starR,0,Math.PI*2);
+        ctx.fillStyle=`rgba(${s.r},${s.g},${s.b},${alpha})`;
         ctx.fill();
 
-        // Glow
-        if (depth > 0.35 || starR > 1.0) {
-          const gr = starR * (2.2 + depth * 1.8);
-          const grd = ctx.createRadialGradient(sx, sy, 0, sx, sy, gr);
-          grd.addColorStop(0,   `rgba(${s.r},${s.g},${s.b},${alpha * 0.35})`);
-          grd.addColorStop(0.5, `rgba(${s.r},${s.g},${s.b},${alpha * 0.08})`);
-          grd.addColorStop(1,   `rgba(${s.r},${s.g},${s.b},0)`);
-          ctx.beginPath(); ctx.arc(sx, sy, gr, 0, Math.PI * 2);
-          ctx.fillStyle = grd; ctx.fill();
+        // Soft glow for nearby / bright stars — capped so close stars don't bloat
+        if (starR>0.9 || depth>0.4) {
+          const gr=Math.min(starR*(2.0+depth*1.5), 14);
+          const grd=ctx.createRadialGradient(sx,sy,0,sx,sy,gr);
+          grd.addColorStop(0,  `rgba(${s.r},${s.g},${s.b},${alpha*0.3})`);
+          grd.addColorStop(0.5,`rgba(${s.r},${s.g},${s.b},${alpha*0.07})`);
+          grd.addColorStop(1,  `rgba(${s.r},${s.g},${s.b},0)`);
+          ctx.beginPath(); ctx.arc(sx,sy,gr,0,Math.PI*2);
+          ctx.fillStyle=grd; ctx.fill();
         }
 
-        // Only update trail state once (on left / mono pass)
-        if (!isRight) { s.px = sx; s.py = sy; s.firstFrame = false; }
+        // Update trail origin (left/mono eye only)
+        if (!isSecondEye) { s.px=sx; s.py=sy; s.first=false; }
       }
 
-      // Vignette per viewport
-      const vigA = 0.42 + warpRatio * 0.28;
-      const vig  = ctx.createRadialGradient(vcx, vcy, vH * 0.22, vcx, vcy, Math.max(vW, vH) * 0.78);
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(1, `rgba(0,4,18,${vigA})`);
-      ctx.fillStyle = vig; ctx.fillRect(ox, oy, vW, vH);
+      // Vignette
+      const va=0.38+warpRatio*0.28;
+      const vg=ctx.createRadialGradient(vcx,vcy,Math.min(vW,vH)*0.2,vcx,vcy,Math.max(vW,vH)*0.82);
+      vg.addColorStop(0,'rgba(0,0,0,0)');
+      vg.addColorStop(1,`rgba(0,4,18,${va})`);
+      ctx.fillStyle=vg; ctx.fillRect(ox,oy,vW,vH);
 
       ctx.restore();
     }
 
-    // ── Main draw loop ────────────────────────────────────────────────────
+    // ── Main loop ──────────────────────────────────────────────────────────
     function draw(now: number) {
-      raf = requestAnimationFrame(draw);
-      const dt = Math.min((now - lastTime) / 16.667, 3);
-      lastTime = now;
+      raf=requestAnimationFrame(draw);
+      const dt=Math.min((now-lastT)/16.667, 3);
+      lastT=now;
 
-      const currentVRMode = vrRef.current;
-      const isStereo = currentVRMode === 'stereo-gyro' || currentVRMode === 'stereo-drag';
-      const isGyro   = currentVRMode === 'stereo-gyro';
+      const mode=vrRef.current;
+      const isStereo = mode==='drag'||mode==='gyro'||mode==='webxr';
+      const isGyro   = mode==='gyro';
 
-      // ── Camera: non-gyro modes use mouse/drag + sway ──────────────────
+      // ── Camera updates ─────────────────────────────────────────────────
       if (!isGyro) {
-        // Apply inertia when not dragging
-        if (!drag.active) {
-          drag.velX *= 0.92;
-          drag.velY *= 0.92;
-          if (Math.abs(drag.velX) > 0.0001 || Math.abs(drag.velY) > 0.0001) {
-            const qY = qAxisAngle(0, 1, 0,  drag.velX * dt);
-            const qX = qAxisAngle(1, 0, 0, -drag.velY * dt);
-            targetQ = qNorm(qMul(qMul(qY, qX), targetQ));
+        // Drag inertia
+        if (!drag.on) {
+          drag.vx*=0.91; drag.vy*=0.91;
+          if (Math.abs(drag.vx)>0.00005||Math.abs(drag.vy)>0.00005) {
+            tgtQ=qNorm(qMul(qMul(qAA(0,1,0,-drag.vx*dt),qAA(1,0,0,drag.vy*dt)), tgtQ));
           }
-
-          // Non-VR: also apply subtle mouse parallax when not dragging
-          if (currentVRMode === 'off') {
-            const nx = (mouseX - cx) / (cx || 1);
-            const ny = (mouseY - cy) / (cy || 1);
-            const qY2 = qAxisAngle(0, 1, 0,  nx * 1.6 * 0.003 * dt);
-            const qX2 = qAxisAngle(1, 0, 0, -ny * 1.0 * 0.003 * dt);
-            targetQ = qNorm(qMul(qMul(qY2, qX2), targetQ));
+          // Gentle mouse parallax in normal mode
+          if (mode==='off') {
+            const nx=(mX-cx)/(cx||1), ny=(mY-cy)/(cy||1);
+            tgtQ=qNorm(qMul(qMul(qAA(0,1,0,-nx*0.0022*dt),qAA(1,0,0,ny*0.0015*dt)), tgtQ));
           }
         }
-
-        // Sway
-        swayT += 0.003 * dt;
-        const swayQ = qNorm(qMul(
-          qAxisAngle(0, 1, 0, Math.sin(swayT * 0.8) * 0.0008 * dt),
-          qAxisAngle(1, 0, 0, Math.cos(swayT * 0.55) * 0.0005 * dt),
-        ));
-        targetQ = qNorm(qMul(swayQ, targetQ));
+        // Idle sway
+        swayT+=0.003*dt;
+        tgtQ=qNorm(qMul(qMul(
+          qAA(0,1,0, Math.sin(swayT*0.7)*0.0007*dt),
+          qAA(1,0,0, Math.cos(swayT*0.5)*0.0004*dt)
+        ), tgtQ));
       }
 
-      // ── Slerp camera toward target ────────────────────────────────────
-      const slerpFactor = isGyro ? 0.25 : 0.06;
-      camQ = qSlerp(camQ, targetQ, Math.min(1, slerpFactor * dt * 60));
-      camQ = qNorm(camQ);
+      // Slerp
+      const sf = isGyro ? 0.22 : 0.055;
+      camQ=qNorm(qSlerp(camQ, tgtQ, Math.min(1, sf*dt*60)));
 
-      // Extract yaw/pitch from quaternion forward vector
-      const fwd = qForward(camQ);
-      const [yaw, pitch] = vecToYawPitch(fwd);
-      camYaw = yaw; camPitch = pitch;
+      // Extract yaw/pitch
+      const fwd=qRotV(camQ,[0,0,1]); // forward is +Z in our world
+      [camYaw, camPitch]=fwdToYP(fwd);
 
-      // ── Warp ─────────────────────────────────────────────────────────
+      // ── Warp ───────────────────────────────────────────────────────────
       warpRatio = warping
-        ? Math.min(1, warpRatio + 0.07 * dt)
-        : Math.max(0, warpRatio - 0.04 * dt);
-      const targetSpd = NORMAL_SPD + (WARP_SPD - NORMAL_SPD) * warpRatio;
-      speed += (targetSpd - speed) * 0.055 * dt;
+        ? Math.min(1, warpRatio+0.07*dt)
+        : Math.max(0, warpRatio-0.04*dt);
+      const tSpd=SPD_NORM+(SPD_WARP-SPD_NORM)*warpRatio;
+      speed+=(tSpd-speed)*0.055*dt;
 
-      // Stars always advance along the +Z axis toward the camera.
-      // Look-around is handled by rotating the projection, not by moving stars.
+      // Advance stars along +Z (camera moves into the scene)
       for (const s of pool) {
-        s.z -= speed * dt;
-        if (s.z <= 1) spawnStar(s, false);
+        s.z-=speed*dt;
+        if (s.z<=1) spawn(s, false);
       }
 
-      // Camera rotation matrices
-      const sinY = Math.sin(camYaw),   cosY = Math.cos(camYaw);
-      const sinP = Math.sin(camPitch), cosP = Math.cos(camPitch);
+      // ── Projection matrices ────────────────────────────────────────────
+      // NOTE: positive yaw = looking right, stars to right come into view
+      const sinY=Math.sin(camYaw),   cosY=Math.cos(camYaw);
+      const sinP=Math.sin(camPitch), cosP=Math.cos(camPitch);
 
-      const fov = FOCAL_BASE * (1 - warpRatio * 0.18);
-      const shk = warpRatio * 2.8;
-      const shkX = (Math.random() - 0.5) * shk;
-      const shkY = (Math.random() - 0.5) * shk * 0.45;
+      const fov=FOCAL*(1-warpRatio*0.15);
+      const shk=warpRatio*2.5;
+      const shkX=(Math.random()-0.5)*shk, shkY=(Math.random()-0.5)*shk*0.4;
 
-      // ── Clear ──────────────────────────────────────────────────────────
-      const clearAlpha = warping ? 0.18 : 0.55;
-      ctx.fillStyle = `rgba(3,10,22,${clearAlpha})`;
-      ctx.fillRect(0, 0, W, H);
+      // ── Clear (with trail persistence for warp) ────────────────────────
+      ctx.fillStyle=`rgba(3,10,22,${warping?0.20:0.78})`;
+      ctx.fillRect(0,0,W,H);
 
-      // Warp glow (centre of screen / warp origin)
-      if (warpRatio > 0.02) {
-        const vcx = isStereo ? W / 4 : cx;
-        const gr2 = ctx.createRadialGradient(vcx, cy, 0, vcx, cy, Math.min(W, H) * 0.5);
-        gr2.addColorStop(0,   `rgba(80,160,255,${0.07 * warpRatio})`);
-        gr2.addColorStop(0.5, `rgba(40,100,200,${0.03 * warpRatio})`);
-        gr2.addColorStop(1,   'rgba(0,0,0,0)');
-        ctx.fillStyle = gr2; ctx.fillRect(0, 0, isStereo ? W / 2 : W, H);
-        if (isStereo) {
-          const gr3 = ctx.createRadialGradient(3*W/4, cy, 0, 3*W/4, cy, Math.min(W, H) * 0.5);
-          gr3.addColorStop(0,   `rgba(80,160,255,${0.07 * warpRatio})`);
-          gr3.addColorStop(0.5, `rgba(40,100,200,${0.03 * warpRatio})`);
-          gr3.addColorStop(1,   'rgba(0,0,0,0)');
-          ctx.fillStyle = gr3; ctx.fillRect(W / 2, 0, W / 2, H);
-        }
+      // Warp centre glow
+      if (warpRatio>0.02) {
+        const gcx=isStereo?W/4:cx;
+        const draw_glow=(x:number)=>{
+          const g=ctx.createRadialGradient(x,cy,0,x,cy,Math.min(W,H)*0.45);
+          g.addColorStop(0,`rgba(70,150,255,${0.07*warpRatio})`);
+          g.addColorStop(1,'rgba(0,0,0,0)');
+          ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+        };
+        draw_glow(gcx);
+        if (isStereo) draw_glow(W*0.75);
       }
+
+      const t=now*0.001;
 
       if (isStereo) {
-        // ── Stereoscopic: left eye (left half, negative IPD offset)
-        renderViewport(sinY, cosY, sinP, cosP, fov * 0.5,
-          0, 0, W / 2, H, -IPD_PX, shkX, shkY, now, dt, false);
-        // ── Stereoscopic: right eye (right half, positive IPD offset)
-        renderViewport(sinY, cosY, sinP, cosP, fov * 0.5,
-          W / 2, 0, W / 2, H, +IPD_PX, shkX, shkY, now, dt, true);
-        // Centre divider
-        ctx.fillStyle = '#000';
-        ctx.fillRect(W / 2 - 1, 0, 2, H);
-
-        // Nose bridge indicator
-        ctx.fillStyle = 'rgba(20,40,80,0.85)';
-        ctx.beginPath();
-        ctx.ellipse(W / 2, H * 0.88, 18, 32, 0, 0, Math.PI * 2);
-        ctx.fill();
-
+        // Left eye — negative IPD offset
+        drawPass(sinY,cosY,sinP,cosP, fov*0.52, 0,   0, W/2, H, -26, shkX,shkY, t, false);
+        // Right eye — positive IPD offset
+        drawPass(sinY,cosY,sinP,cosP, fov*0.52, W/2, 0, W/2, H, +26, shkX,shkY, t, true);
+        // Centre divider + nose bridge
+        ctx.fillStyle='#000'; ctx.fillRect(W/2-1,0,2,H);
+        ctx.fillStyle='rgba(15,30,60,0.9)';
+        ctx.beginPath(); ctx.ellipse(W/2,H*0.87,16,28,0,0,Math.PI*2); ctx.fill();
       } else {
-        // ── Mono: full screen ─────────────────────────────────────────
-        renderViewport(sinY, cosY, sinP, cosP, fov,
-          0, 0, W, H, 0, shkX, shkY, now, dt, false);
+        drawPass(sinY,cosY,sinP,cosP, fov, 0,0,W,H, 0, shkX,shkY, t, false);
       }
     }
 
-    requestAnimationFrame(t => { lastTime = t; draw(t); });
+    requestAnimationFrame(t=>{ lastT=t; draw(t); });
 
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener('resize',            resize);
-      window.removeEventListener('mousemove',         onMouseMove);
-      window.removeEventListener('mousedown',         onMouseDown);
-      window.removeEventListener('mouseup',           onMouseUp);
-      window.removeEventListener('touchstart',        onTouchStart);
-      window.removeEventListener('touchmove',         onTouchMove);
-      window.removeEventListener('touchend',          onTouchEnd);
-      window.removeEventListener('deviceorientation', onDeviceOrientation);
+      window.removeEventListener('resize',           resize);
+      window.removeEventListener('mousemove',        onMM);
+      window.removeEventListener('mousedown',        onMD);
+      window.removeEventListener('mouseup',          onMU);
+      window.removeEventListener('touchstart',       onTS);
+      window.removeEventListener('touchmove',        onTM);
+      window.removeEventListener('touchend',         onTE);
+      window.removeEventListener('deviceorientation', onDO);
+      window.removeEventListener('vr-recalibrate',   onRecalib);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keep vrRef in sync so the draw loop sees it without re-running the effect
-  useEffect(() => { vrRef.current = vrMode; }, [vrMode]);
-
-  // ── VR button label logic ──────────────────────────────────────────────
-  const vrSubLabel = vrMode === 'stereo-gyro'  ? 'GYRO ACTIVE'
-                   : vrMode === 'stereo-drag'  ? 'DRAG TO LOOK'
-                   : vrMode === 'webxr'        ? 'HEADSET ACTIVE'
-                   : gyroAvail                 ? 'PHONE VR READY'
-                   : xrAvail                  ? 'XR HEADSET READY'
-                   : 'SPLIT-SCREEN MODE';
+  const hint = vrMode==='gyro'  ? 'GYRO ACTIVE — ROTATE DEVICE'
+             : vrMode==='drag'  ? 'DRAG TO LOOK AROUND'
+             : vrMode==='webxr' ? 'HEADSET ACTIVE'
+             : hasGyro          ? 'PHONE VR READY'
+             : hasXR            ? 'XR HEADSET READY'
+             : 'SPLIT-SCREEN MODE';
 
   return (
     <>
-      {/* Background canvas */}
-      <canvas
-        ref={canvasRef}
-        style={{
-          position: 'fixed', inset: 0, zIndex: -1,
-          display: 'block', cursor: vrMode !== 'off' ? 'none' : 'crosshair',
-          background: '#030a16',
-        }}
-      />
+      <canvas ref={cvs} style={{
+        position:'fixed', inset:0, zIndex:-1, display:'block',
+        cursor: vrMode!=='off' ? 'none' : 'crosshair',
+        background:'#030a16',
+      }} />
 
-      {/* VR control button */}
+      {/* VR button — bottom-right */}
       <div style={{
-        position: 'fixed', bottom: 24, right: 24, zIndex: 200,
-        display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4,
-        pointerEvents: 'auto',
+        position:'fixed', bottom:22, right:22, zIndex:200,
+        display:'flex', flexDirection:'column', alignItems:'flex-end', gap:5,
+        pointerEvents:'auto',
       }}>
-        <div style={{
-          fontFamily: 'monospace', fontSize: 9, letterSpacing: '0.12em',
-          color: vrMode !== 'off' ? 'rgba(80,220,120,0.7)' : 'rgba(100,160,255,0.5)',
-          textTransform: 'uppercase', textAlign: 'right',
-          transition: 'color 0.4s',
-        }}>
-          {vrSubLabel}
-        </div>
-        <button
-          onClick={enterVR}
-          data-testid="button-enter-vr"
-          style={{
-            fontFamily: 'monospace',
-            fontSize: 11,
-            letterSpacing: '0.18em',
-            padding: '7px 14px',
-            background: vrMode !== 'off'
-              ? 'rgba(80,220,120,0.08)'
-              : 'rgba(100,160,255,0.06)',
-            border: `1px solid ${vrMode !== 'off' ? 'rgba(80,220,120,0.4)' : 'rgba(100,160,255,0.25)'}`,
-            color: vrMode !== 'off' ? 'rgba(80,220,120,0.9)' : 'rgba(160,210,255,0.8)',
-            borderRadius: 3,
-            cursor: 'pointer',
-            textTransform: 'uppercase',
-            transition: 'all 0.3s',
-            backdropFilter: 'blur(4px)',
-          }}
-        >
-          {vrLabel}
-        </button>
+        <span style={{
+          fontFamily:'monospace', fontSize:9, letterSpacing:'0.12em',
+          color: vrMode!=='off' ? 'rgba(80,220,120,0.65)' : 'rgba(100,160,255,0.45)',
+          textTransform:'uppercase',
+        }}>{hint}</span>
 
-        {vrMode === 'stereo-gyro' && (
-          <button
-            onClick={() => {
-              // Recalibrate — reset gyroReady so next sensor event re-calibrates
-              // We signal via a custom event the engine listens for
-              window.dispatchEvent(new Event('vr-recalibrate'));
-            }}
-            style={{
-              fontFamily: 'monospace', fontSize: 10, letterSpacing: '0.12em',
-              padding: '4px 10px',
-              background: 'rgba(255,160,50,0.07)',
-              border: '1px solid rgba(255,160,50,0.25)',
-              color: 'rgba(255,180,80,0.8)',
-              borderRadius: 3, cursor: 'pointer',
-              textTransform: 'uppercase',
-            }}
-          >
-            RECALIBRATE
-          </button>
+        <button onClick={enterVR} data-testid="button-enter-vr" style={{
+          fontFamily:'monospace', fontSize:11, letterSpacing:'0.18em',
+          padding:'6px 14px',
+          background: vrMode!=='off' ? 'rgba(80,220,120,0.07)' : 'rgba(100,160,255,0.05)',
+          border:`1px solid ${vrMode!=='off' ? 'rgba(80,220,120,0.35)' : 'rgba(100,160,255,0.22)'}`,
+          color: vrMode!=='off' ? 'rgba(80,220,120,0.85)' : 'rgba(160,210,255,0.75)',
+          borderRadius:3, cursor:'pointer', textTransform:'uppercase',
+          backdropFilter:'blur(4px)',
+        }}>{vrLabel}</button>
+
+        {vrMode==='gyro' && (
+          <button onClick={()=>window.dispatchEvent(new Event('vr-recalibrate'))} style={{
+            fontFamily:'monospace', fontSize:9, letterSpacing:'0.12em',
+            padding:'4px 10px',
+            background:'rgba(255,160,50,0.06)',
+            border:'1px solid rgba(255,160,50,0.22)',
+            color:'rgba(255,175,70,0.75)',
+            borderRadius:3, cursor:'pointer', textTransform:'uppercase',
+          }}>RECALIBRATE</button>
         )}
       </div>
 
-      {/* VR mode overlay instructions */}
-      {vrMode !== 'off' && (
+      {/* In-VR hint bar */}
+      {vrMode!=='off' && (
         <div style={{
-          position: 'fixed', top: 72, left: '50%', transform: 'translateX(-50%)',
-          zIndex: 150, pointerEvents: 'none',
-          fontFamily: 'monospace', fontSize: 10, letterSpacing: '0.14em',
-          color: 'rgba(120,200,255,0.5)', textAlign: 'center',
-          textTransform: 'uppercase',
+          position:'fixed', top:70, left:'50%', transform:'translateX(-50%)',
+          zIndex:150, pointerEvents:'none',
+          fontFamily:'monospace', fontSize:9, letterSpacing:'0.14em',
+          color:'rgba(100,190,255,0.45)', textTransform:'uppercase',
         }}>
-          {vrMode === 'stereo-gyro'
-            ? 'ROTATE DEVICE TO LOOK AROUND  ·  HOLD TO WARP'
-            : vrMode === 'stereo-drag'
-            ? 'DRAG TO LOOK AROUND  ·  HOLD TO WARP'
-            : 'VR HEADSET ACTIVE'}
+          {vrMode==='gyro' ? 'ROTATE DEVICE · HOLD TO WARP'
+          :vrMode==='drag' ? 'DRAG TO LOOK · HOLD TO WARP'
+          : 'HEADSET ACTIVE'}
         </div>
       )}
     </>
