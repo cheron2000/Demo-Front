@@ -26,7 +26,9 @@ const qRotV = (q:Q,v:[number,number,number]):[number,number,number] => {
 };
 const qFromDO = (a:number,b:number,g:number):Q => {
   const D=Math.PI/180;
-  return qNorm(qMul(qAA(0,0,1,a*D),qMul(qAA(1,0,0,b*D),qAA(0,1,0,g*D))));
+  // alpha is compass heading (world-Z rotation); negate so turning left = camera yaws left.
+  // Order matches W3C spec: Rz(alpha) * Rx(beta) * Ry(gamma) — extrinsic world frame.
+  return qNorm(qMul(qAA(0,0,1,-a*D),qMul(qAA(1,0,0,b*D),qAA(0,1,0,g*D))));
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -304,7 +306,7 @@ export default function Starfield() {
       if(!gyroReady){calibQ=qNorm({x:-raw.x,y:-raw.y,z:-raw.z,w:raw.w});gyroReady=true;hudRef.current.gyro=true;}
       tgtQ=qNorm(qMul(calibQ,raw));
     }
-    function onRecalib(){ gyroReady=false; hudRef.current.gyro=false; }
+    function onRecalib(){ gyroReady=false; hudRef.current.gyro=false; camQ=qId(); tgtQ=qId(); }
 
     window.addEventListener('mousemove',  onMM);
     window.addEventListener('mousedown',  onMD);
@@ -496,14 +498,16 @@ export default function Starfield() {
       const isGyro=mode==='gyro';
       const isStereo=mode==='drag'||mode==='gyro'||mode==='webxr';
 
-      // ── Keyboard input → camera ──────────────────────────────────
-      const kSpd=0.022*dt;
-      if(keys['KeyA']||keys['ArrowLeft'])  tgtQ=qNorm(qMul(qAA(0,1,0, kSpd),tgtQ));
-      if(keys['KeyD']||keys['ArrowRight']) tgtQ=qNorm(qMul(qAA(0,1,0,-kSpd),tgtQ));
-      if(keys['KeyW']||keys['ArrowUp'])    tgtQ=qNorm(qMul(qAA(1,0,0,-kSpd),tgtQ));
-      if(keys['KeyS']||keys['ArrowDown'])  tgtQ=qNorm(qMul(qAA(1,0,0, kSpd),tgtQ));
-      if(keys['KeyQ']) tgtRoll-=kSpd*0.7;
-      if(keys['KeyE']) tgtRoll+=kSpd*0.7;
+      // ── Keyboard input → camera (disabled in gyro mode) ──────────
+      if(!isGyro){
+        const kSpd=0.022*dt;
+        if(keys['KeyA']||keys['ArrowLeft'])  tgtQ=qNorm(qMul(qAA(0,1,0, kSpd),tgtQ));
+        if(keys['KeyD']||keys['ArrowRight']) tgtQ=qNorm(qMul(qAA(0,1,0,-kSpd),tgtQ));
+        if(keys['KeyW']||keys['ArrowUp'])    tgtQ=qNorm(qMul(qAA(1,0,0,-kSpd),tgtQ));
+        if(keys['KeyS']||keys['ArrowDown'])  tgtQ=qNorm(qMul(qAA(1,0,0, kSpd),tgtQ));
+        if(keys['KeyQ']) tgtRoll-=kSpd*0.7;
+        if(keys['KeyE']) tgtRoll+=kSpd*0.7;
+      }
       // Warp from Space key
       if(keys['Space']) warping=true; else if(!drag.on) warping=false;
 
@@ -535,7 +539,8 @@ export default function Starfield() {
       fov+=(fovTarget-fov)*0.06*dt;
 
       // ── Camera slerp ──────────────────────────────────────────────
-      const slerpF=isGyro?0.20:0.055;
+      // Gyro needs much higher tracking speed to avoid perceived lag in VR
+      const slerpF=isGyro?0.55:0.055;
       camQ=qNorm(qSlerp(camQ,tgtQ,Math.min(1,slerpF*dt*60)));
 
       // Extract yaw/pitch
