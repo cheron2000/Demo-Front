@@ -145,6 +145,15 @@ export default function Starfield() {
   const [hudData, setHudData] = useState(hudRef.current);
   const [hudVis,  setHudVis]  = useState(true);
 
+  // ── Gyro debug state (shared between canvas engine and React display) ──
+  const gyroDbgRef = useRef<{
+    evtCount:number; alpha:number|null; beta:number|null; gamma:number|null;
+    screenAngle:number; camYaw:number; camPitch:number; camRoll:number;
+    isAbsolute:boolean; srcEvent:string;
+  }>({evtCount:0,alpha:null,beta:null,gamma:null,screenAngle:0,camYaw:0,camPitch:0,camRoll:0,isAbsolute:false,srcEvent:'—'});
+  const permRef = useRef<'unknown'|'granted'|'denied'|'na'>('unknown');
+  const [gyroDbg,setGyroDbg] = useState(gyroDbgRef.current);
+
   // Detect capabilities
   useEffect(()=>{
     setHasGyro('DeviceOrientationEvent' in window);
@@ -158,6 +167,13 @@ export default function Starfield() {
 
   // HUD update timer
   useEffect(()=>{ const iv=setInterval(()=>setHudData({...hudRef.current}),300); return ()=>clearInterval(iv); },[]);
+
+  // Gyro debug panel polling (active only when gyro mode is on)
+  useEffect(()=>{
+    if(vrMode!=='gyro') return;
+    const iv=setInterval(()=>setGyroDbg({...gyroDbgRef.current}),120);
+    return ()=>clearInterval(iv);
+  },[vrMode]);
 
   useEffect(()=>{ vrRef.current=vrMode; },[vrMode]);
 
