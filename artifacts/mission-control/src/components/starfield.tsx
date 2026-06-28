@@ -356,7 +356,7 @@ export default function Starfield() {
       const shkX=(Math.random()-0.5)*shk, shkY=(Math.random()-0.5)*shk*0.4;
 
       // ── Clear (with trail persistence for warp) ────────────────────────
-      ctx.fillStyle=`rgba(3,10,22,${warping?0.20:0.78})`;
+      ctx.fillStyle=`rgba(3,10,22,${warping?0.18:1.0})`;
       ctx.fillRect(0,0,W,H);
 
       // Warp centre glow
